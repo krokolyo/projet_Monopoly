@@ -34,6 +34,7 @@ function randomAction(g: Game, pid: string): GameAction {
   if (r < 0.16 && s.trades.some((t) => t.to === pid)) return { type: 'acceptTrade', id: s.trades.find((t) => t.to === pid)!.id };
   if (s.phase === 'buy') return rng() < 0.6 ? { type: 'buy' } : { type: 'decline' };
   if (s.phase === 'roll' && me.inJail && rng() < 0.3) return { type: 'payJail' };
+  if (s.phase === 'roll' && me.inBank && me.pardonCards > 0 && rng() < 0.5) return { type: 'usePardon' };
   if (s.phase === 'roll') return { type: 'roll' };
   return { type: 'endTurn' };
 }
@@ -48,6 +49,12 @@ function checkInvariants(g: Game) {
     if (prop.owner && s.players.find((p) => p.id === prop.owner)?.bankrupt) throw new Error('propriété à un joueur en faillite');
   }
   if (s.phase !== 'over' && s.players[s.turn].bankrupt) throw new Error('tour à un joueur en faillite');
+  if (s.bankPot < 0) throw new Error('cagnotte de la Banque négative');
+  if (!s.settings.bankCorner && (s.bankPot > 0 || s.players.some((p) => p.inBank))) throw new Error('Banque utilisée sans la règle');
+  for (const p of s.players) {
+    if (p.inBank && p.inJail) throw new Error('joueur à la fois en prison et à la Banque');
+    if (p.inBank && p.position !== g.map.tiles.length / 2) throw new Error('joueur bloqué hors de la Banque');
+  }
 }
 
 let games = 0, finished = 0, totalActions = 0;
@@ -55,7 +62,7 @@ const errors = new Map<string, number>();
 for (const mapId of Object.keys(MAPS)) {
   for (let n = 2; n <= 8; n++) {
     for (let k = 0; k < 15; k++) {
-      const settings: GameSettings = { ...DEFAULT_SETTINGS, mapId, mode: k % 3 === 0 ? 'rounds' : 'classic', jackpot: k % 2 === 0, auctions: k % 4 !== 0, maxRounds: 40 };
+      const settings: GameSettings = { ...DEFAULT_SETTINGS, mapId, mode: k % 3 === 0 ? 'rounds' : 'classic', jackpot: k % 2 === 0, auctions: k % 4 !== 0, bankCorner: k % 2 === 1, maxRounds: 40 };
       const players = Array.from({ length: n }, (_, i) => ({ id: `p${i}`, name: `Bot${i}`, color: '#000', connected: true }));
       const g = new Game(players, settings, rng, now);
       games++;

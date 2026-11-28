@@ -3,9 +3,11 @@
 export type Tile =
   | { type: 'go'; name: string }
   | { type: 'street'; name: string; group: string; price: number; rents: number[]; houseCost: number }
-  | { type: 'station'; name: string; price: number }
+  /** `group` (optionnel) : pays/groupe voisin, purement visuel (drapeau de l'aéroport) */
+  | { type: 'station'; name: string; price: number; group?: string }
   | { type: 'utility'; name: string; price: number }
-  | { type: 'tax'; name: string; amount: number }
+  /** Taxe : `percent` (> 0) = pourcentage du solde du joueur ; sinon montant fixe `amount` */
+  | { type: 'tax'; name: string; amount: number; percent?: number }
   | { type: 'chance'; name: string }
   | { type: 'chest'; name: string }
   | { type: 'jail'; name: string }
@@ -14,10 +16,31 @@ export type Tile =
 
 export type BuyableTile = Extract<Tile, { price: number }>;
 
+/**
+ * Drapeau simplifié, rendu en CSS par le client.
+ * - `h` / `v` : bandes horizontales / verticales (une couleur répétée = bande plus large)
+ * - `nordic` : croix scandinave [fond, croix, liseré optionnel]
+ * - `cross` : croix centrée [fond, croix]
+ * - `disc` : disque centré [fond, disque]
+ * - `diamond` : losange [fond, losange, disque optionnel]
+ * - `canton` : bandes horizontales + canton en haut à gauche [canton, ...bandes]
+ * - `triangle` : bandes horizontales + triangle à gauche [triangle, ...bandes]
+ */
+export type FlagPattern = 'h' | 'v' | 'nordic' | 'cross' | 'disc' | 'diamond' | 'canton' | 'triangle';
+
+export interface Flag {
+  pattern: FlagPattern;
+  colors: string[];
+}
+
 export interface ColorGroup {
   id: string;
   name: string;
   color: string;
+  /** Drapeau réel (image SVG/PNG) : flagcdn.com ou upload.wikimedia.org uniquement */
+  flagImage?: string;
+  /** Drapeau dessiné en CSS : utilisé seul, ou en secours si l'image ne charge pas */
+  flag?: Flag;
 }
 
 export interface MapDef {
@@ -31,6 +54,12 @@ export interface MapDef {
   /** Nombre de cases, multiple de 4. Coin 0 = départ, N/4 = prison, N/2 = parc, 3N/4 = allez en prison */
   tiles: Tile[];
   stationBaseRent: number;
+  /** Symbole monétaire affiché */
+  currency: string;
+  /** Noms des paquets de cartes */
+  deckNames: Record<DeckId, string>;
+  /** Plateau créé dans l'éditeur */
+  custom?: boolean;
 }
 
 // ---------- Cartes ----------
@@ -44,6 +73,8 @@ export type CardEffect =
   | { kind: 'nearest'; tileType: 'station' | 'utility' }
   | { kind: 'jail' }
   | { kind: 'jailFree' }
+  /** Carte « Pardon » conservable : libère de la Banque */
+  | { kind: 'pardon' }
   | { kind: 'payEach'; amount: number }
   | { kind: 'collectEach'; amount: number }
   | { kind: 'repairs'; perHouse: number; perHotel: number };
@@ -83,6 +114,14 @@ export interface GameSettings {
   customCards: Card[];
   /** Désactive les cartes par défaut (seulement les cartes perso) */
   onlyCustomCards: boolean;
+  /**
+   * Coin Banque (remplace le Parc Gratuit) : le joueur qui s'y arrête encaisse la cagnotte de la Banque
+   * puis y reste bloqué jusqu'à 3 tours (sortie par un double ou une carte Pardon).
+   * Pendant ce temps, les loyers qu'il devrait percevoir alimentent la cagnotte.
+   */
+  bankCorner: boolean;
+  /** Plateau personnalisé (quand mapId === 'custom') */
+  customMap: MapDef | null;
 }
 
 // ---------- État de partie ----------
@@ -96,6 +135,10 @@ export interface PlayerState {
   inJail: boolean;
   jailTurns: number;
   jailFreeCards: number;
+  /** Bloqué dans la Banque */
+  inBank: boolean;
+  bankTurns: number;
+  pardonCards: number;
   bankrupt: boolean;
   connected: boolean;
   /** Créancier en cas de dette (null = banque) */
@@ -129,10 +172,37 @@ export interface Trade {
   requestTiles: number[];
 }
 
+/** Effet visuel associé à une entrée du journal, rejoué par les clients. */
+export type GameFx =
+  | { kind: 'dice'; dice: [number, number]; double: boolean }
+  /** steps signé : nombre de cases parcourues ; 0 = téléportation */
+  | { kind: 'move'; from: number; to: number; steps: number }
+  | { kind: 'card'; deck: DeckId; text: string }
+  | { kind: 'buy'; tile: number; amount: number }
+  | { kind: 'rent'; tile: number; amount: number; to: string }
+  | { kind: 'tax'; amount: number }
+  | { kind: 'go'; amount: number }
+  | { kind: 'jail' }
+  | { kind: 'jailOut' }
+  | { kind: 'build'; tile: number; houses: number }
+  | { kind: 'sell'; tile: number }
+  | { kind: 'mortgage'; tile: number; on: boolean }
+  | { kind: 'auction'; tile: number }
+  | { kind: 'trade' }
+  | { kind: 'jackpot'; amount: number }
+  /** Arrivée à la Banque : cagnotte encaissée (amount, éventuellement 0) puis blocage */
+  | { kind: 'bank'; amount: number }
+  | { kind: 'bankOut' }
+  /** Loyer détourné vers la Banque (propriétaire bloqué) */
+  | { kind: 'bankRent'; tile: number; amount: number }
+  | { kind: 'bankrupt' }
+  | { kind: 'win' };
+
 export interface LogEntry {
   id: number;
   text: string;
   playerId?: string;
+  fx?: GameFx;
 }
 
 export interface GameState {
@@ -150,6 +220,8 @@ export interface GameState {
   trades: Trade[];
   log: LogEntry[];
   jackpot: number;
+  /** Cagnotte de la Banque (règle `bankCorner`) */
+  bankPot: number;
   round: number;
   winner: string | null;
   lastCard: { deck: DeckId; text: string; playerId: string } | null;
@@ -169,7 +241,9 @@ export type GameAction =
   | { type: 'unmortgage'; tile: number }
   | { type: 'payJail' }
   | { type: 'useJailCard' }
-  | { type: 'proposeTrade'; to: string; offerMoney: number; offerTiles: number[]; requestMoney: number; requestTiles: number[] }
+  | { type: 'usePardon' }
+  /** `replaces` : modifie sa propre proposition, ou répond par une contre-proposition */
+  | { type: 'proposeTrade'; to: string; offerMoney: number; offerTiles: number[]; requestMoney: number; requestTiles: number[]; replaces?: number }
   | { type: 'acceptTrade'; id: number }
   | { type: 'rejectTrade'; id: number }
   | { type: 'bankrupt' };

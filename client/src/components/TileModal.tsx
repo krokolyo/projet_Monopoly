@@ -1,7 +1,9 @@
 import {
-  computeRent, isBuyable, mortgageValue, ownsFullGroup, unmortgageCost,
+  computeRent, isBuyable, taxAmount, mortgageValue, ownsFullGroup, unmortgageCost,
   type GameAction, type GameState, type MapDef,
 } from '@monokgb/shared';
+import { flagCss, tileGroup } from '../flag';
+import Buildings from './Buildings';
 
 interface Props {
   index: number;
@@ -18,14 +20,21 @@ export default function TileModal({ index, state, map, me, isMyTurn, act, onClos
   const prop = state.properties[index];
   const owner = state.players.find((p) => p.id === prop?.owner);
   const mine = prop?.owner === me;
-  const group = tile.type === 'street' ? map.groups.find((g) => g.id === tile.group) : null;
+  const group = tileGroup(map, tile);
+  const cur = map.currency;
+  const flagBg = flagCss(group);
+  const headBg = flagBg ?? group?.color ?? '#333';
 
   return (
     <div className="modal-back" onClick={onClose}>
       <div className="modal tile-modal" onClick={(e) => e.stopPropagation()}>
-        <div className="tile-head" style={{ background: group?.color ?? '#333' }}>
-          {group && <div className="small">{group.name}</div>}
-          <h2>{tile.name}</h2>
+        <div className={`tile-head ${flagBg ? 'flagged' : ''}`} style={{ background: headBg }}>
+          <div className="tile-head-label">
+            {group && <div className="small">{group.name}</div>}
+            <h2>{tile.name}</h2>
+          </div>
+          {owner && <div className="tile-head-owner" style={{ background: owner.color }}>{owner.name}</div>}
+          {prop && prop.houses > 0 && <div className="tile-head-buildings"><Buildings houses={prop.houses} /></div>}
         </div>
         <div className="tile-content">
           {tile.type === 'street' && (
@@ -45,19 +54,28 @@ export default function TileModal({ index, state, map, me, isMyTurn, act, onClos
             </tbody></table>
           )}
           {tile.type === 'utility' && <p>Loyer : 4× les dés avec un service, 10× avec deux.</p>}
-          {tile.type === 'tax' && <p>Payez {tile.amount} ₭ en vous arrêtant ici.</p>}
-          {(tile.type === 'chance' || tile.type === 'chest') && <p>Piochez une carte {tile.type === 'chance' ? 'Chance' : 'Trésor'}.</p>}
+          {tile.type === 'tax' && (tile.percent
+            ? <p>Payez <strong>{tile.percent} %</strong> de votre solde en vous arrêtant ici{me && state.players.find((p) => p.id === me) ? ` (soit ${taxAmount(tile, state.players.find((p) => p.id === me)!.money)} ${cur} pour vous actuellement)` : ''}.</p>
+            : <p>Payez {tile.amount} {cur} en vous arrêtant ici.</p>)}
+          {(tile.type === 'chance' || tile.type === 'chest') && <p>Piochez une carte {map.deckNames[tile.type]}.</p>}
           {tile.type === 'gotojail' && <p>Allez directement en prison, sans passer par la case Départ.</p>}
-          {tile.type === 'jail' && <p>Simple visite… ou séjour. Sortie : double, amende de {state.settings.jailFine} ₭ ou carte.</p>}
-          {tile.type === 'go' && <p>Recevez {state.settings.goSalary} ₭ à chaque passage.</p>}
-          {tile.type === 'parking' && <p>{state.settings.jackpot ? `Cagnotte actuelle : ${state.jackpot} ₭` : 'Une pause bien méritée.'}</p>}
+          {tile.type === 'jail' && <p>Simple visite… ou séjour. Sortie : double, amende de {state.settings.jailFine} {cur} ou carte.</p>}
+          {tile.type === 'go' && <p>Recevez {state.settings.goSalary} {cur} à chaque passage.</p>}
+          {tile.type === 'parking' && state.settings.bankCorner && (
+            <>
+              <p><strong>🏦 Banque.</strong> En vous arrêtant ici, vous encaissez la cagnotte puis restez bloqué jusqu'à 3 tours (sortie par un double ou une carte Pardon).</p>
+              <p>Pendant votre blocage, les loyers que vous devriez toucher vont dans la cagnotte.</p>
+              <p>Cagnotte actuelle : <strong>{state.bankPot.toLocaleString('fr-FR')} {cur}</strong></p>
+            </>
+          )}
+          {tile.type === 'parking' && !state.settings.bankCorner && <p>{state.settings.jackpot ? `Cagnotte actuelle : ${state.jackpot} ${cur}` : 'Une pause bien méritée.'}</p>}
 
           {isBuyable(tile) && (
             <div className="tile-meta">
-              <div>Prix : <strong>{tile.price} ₭</strong> · Hypothèque : {mortgageValue(tile)} ₭</div>
+              <div>Prix : <strong>{tile.price} {cur}</strong> · Hypothèque : {mortgageValue(tile)} {cur}</div>
               <div>Propriétaire : {owner ? <strong style={{ color: owner.color }}>{owner.name}</strong> : 'Banque'}
                 {prop?.mortgaged && <span className="pill warn">hypothéquée</span>}</div>
-              {owner && !prop.mortgaged && tile.type !== 'utility' && <div>Loyer actuel : <strong>{computeRent(state, map, index, 7)} ₭</strong></div>}
+              {owner && !prop.mortgaged && tile.type !== 'utility' && <div>Loyer actuel : <strong>{computeRent(state, map, index, 7)} {cur}</strong></div>}
             </div>
           )}
 

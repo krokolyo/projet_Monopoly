@@ -14,7 +14,7 @@ const GAME_GRACE_MS = 120_000;
 
 const app = express();
 const httpServer = createServer(app);
-const io = new Server(httpServer, { cors: { origin: true } });
+const io = new Server(httpServer, { cors: { origin: true }, maxHttpBufferSize: 256 * 1024 });
 const rooms = new RoomManager();
 
 // En production, le serveur sert aussi le client compilé.

@@ -1,10 +1,11 @@
 import { useState } from 'react';
 import {
-  CUSTOM_EFFECT_KINDS, MAPS, PLAYER_COLORS, buildEffect, getMap,
-  type Card, type CardEffect, type DeckId, type GameSettings, type RoomView,
+  CUSTOM_EFFECT_KINDS, CUSTOM_MAP_ID, MAPS, PLAYER_COLORS, buildEffect, resolveMap,
+  type Card, type CardEffect, type DeckId, type GameSettings, type MapDef, type RoomView,
 } from '@monokgb/shared';
-import { call, socket } from '../net';
+import { call, savedMaps, socket } from '../net';
 import Board from './Board';
+import MapEditor from './MapEditor';
 
 interface Props {
   view: RoomView;
@@ -16,8 +17,17 @@ interface Props {
 export default function Lobby({ view, me, onLeave, notify }: Props) {
   const isHost = view.hostId === me;
   const s = view.settings;
-  const map = getMap(s.mapId);
+  const map = resolveMap(s);
   const set = (patch: Partial<GameSettings>) => socket.emit('room:settings', patch);
+  const [editing, setEditing] = useState(false);
+  const [saved, setSaved] = useState(savedMaps.list);
+  const useMap = (m: MapDef) => { set({ customMap: m }); notify(`Plateau « ${m.name} » sélectionné`); };
+  const onMapSelect = (value: string) => {
+    if (value.startsWith('saved:')) {
+      const m = saved.find((x) => x.name === value.slice(6));
+      if (m) useMap(m);
+    } else set({ mapId: value });
+  };
   const link = `${window.location.origin}${window.location.pathname}?r=${view.code}`;
 
   const start = async () => {
@@ -76,13 +86,28 @@ export default function Lobby({ view, me, onLeave, notify }: Props) {
           <fieldset disabled={!isHost} className="settings">
             <label className="field">
               <span>Plateau</span>
-              <select value={s.mapId} onChange={(e) => set({ mapId: e.target.value })}>
-                {Object.values(MAPS).map((m) => (
-                  <option key={m.id} value={m.id}>{m.name} — {m.tiles.length} cases ({m.minPlayers}-{m.maxPlayers} joueurs)</option>
-                ))}
+              <select value={s.mapId} onChange={(e) => onMapSelect(e.target.value)} onFocus={() => setSaved(savedMaps.list())}>
+                <optgroup label="Plateaux">
+                  {Object.values(MAPS).map((m) => (
+                    <option key={m.id} value={m.id}>{m.name} — {m.tiles.length} cases ({m.minPlayers}-{m.maxPlayers} joueurs)</option>
+                  ))}
+                </optgroup>
+                {s.mapId === CUSTOM_MAP_ID && s.customMap && (
+                  <optgroup label="Plateau personnalisé">
+                    <option value={CUSTOM_MAP_ID}>{s.customMap.name} — {s.customMap.tiles.length} cases</option>
+                  </optgroup>
+                )}
+                {isHost && saved.length > 0 && (
+                  <optgroup label="Mes plateaux (ce navigateur)">
+                    {saved.map((m) => <option key={m.name} value={`saved:${m.name}`}>{m.name} — {m.tiles.length} cases</option>)}
+                  </optgroup>
+                )}
               </select>
             </label>
-            <p className="muted small">{map.description}</p>
+            <p className="muted small">{map.description} · Devise : {map.currency}</p>
+            {isHost && (
+              <button type="button" className="btn small" onClick={() => setEditing(true)}>🛠️ Éditeur de plateau</button>
+            )}
 
             <label className="field">
               <span>Mode de jeu</span>
@@ -104,21 +129,35 @@ export default function Lobby({ view, me, onLeave, notify }: Props) {
 
             <Toggle label="Loyer doublé sur groupe complet" checked={s.doubleRentOnSet} onChange={(v) => set({ doubleRentOnSet: v })} />
             <Toggle label="Enchères si un terrain est refusé" checked={s.auctions} onChange={(v) => set({ auctions: v })} />
-            <Toggle label="Cagnotte du Parc Gratuit (taxes et amendes)" checked={s.jackpot} onChange={(v) => set({ jackpot: v })} />
+            <Toggle label={s.bankCorner ? 'Cagnotte des taxes et amendes (versée à la Banque)' : 'Cagnotte du Parc Gratuit (taxes et amendes)'} checked={s.jackpot} onChange={(v) => set({ jackpot: v })} />
+            <Toggle label="🏦 Coin Banque (remplace le Parc Gratuit)" checked={s.bankCorner} onChange={(v) => set({ bankCorner: v })} />
+            {s.bankCorner && (
+              <p className="muted small rule-help">
+                Qui s'arrête à la Banque encaisse sa cagnotte, puis y reste bloqué jusqu'à 3 tours (sortie par un double ou une carte Pardon).
+                Pendant ce temps, les loyers qu'il devrait toucher partent dans la cagnotte, pour le prochain qui s'y arrête.
+              </p>
+            )}
             <Toggle label="Pas de loyer perçu en prison" checked={s.noRentInJail} onChange={(v) => set({ noRentInJail: v })} />
             <Toggle label="Construction équilibrée" checked={s.evenBuild} onChange={(v) => set({ evenBuild: v })} />
             <Toggle label="Salon public (visible sur l'accueil)" checked={s.isPublic} onChange={(v) => set({ isPublic: v })} />
           </fieldset>
 
-          <CustomCards settings={s} isHost={isHost} tileCount={map.tiles.length} onChange={(cards) => set({ customCards: cards })}
+          <CustomCards settings={s} isHost={isHost} tileCount={map.tiles.length} deckNames={map.deckNames} onChange={(cards) => set({ customCards: cards })}
             onOnlyCustom={(v) => set({ onlyCustomCards: v })} />
         </section>
 
         <section className="card board-preview">
           <h2>Aperçu : {map.name}</h2>
-          <Board map={map} />
+          <Board map={map} bankCorner={s.bankCorner} />
         </section>
       </div>
+      {editing && (
+        <div className="editor-overlay">
+          <MapEditor initial={s.mapId === CUSTOM_MAP_ID && s.customMap ? s.customMap : undefined} notify={notify}
+            onClose={() => { setEditing(false); setSaved(savedMaps.list()); }}
+            onUse={(m) => { useMap(m); setEditing(false); setSaved(savedMaps.list()); }} />
+        </div>
+      )}
     </div>
   );
 }
@@ -154,13 +193,14 @@ function describeEffect(e: CardEffect): string {
     case 'payEach': return `-${e.amount} / joueur`;
     case 'jail': return 'Prison';
     case 'jailFree': return 'Sortie de prison';
+    case 'pardon': return 'Pardon (Banque)';
     case 'nearest': return 'Gare la plus proche';
     case 'repairs': return `Réparations`;
   }
 }
 
-function CustomCards({ settings, isHost, tileCount, onChange, onOnlyCustom }: {
-  settings: GameSettings; isHost: boolean; tileCount: number;
+function CustomCards({ settings, isHost, tileCount, deckNames, onChange, onOnlyCustom }: {
+  settings: GameSettings; isHost: boolean; tileCount: number; deckNames: Record<DeckId, string>;
   onChange: (c: Card[]) => void; onOnlyCustom: (v: boolean) => void;
 }) {
   const [deck, setDeck] = useState<DeckId>('chance');
@@ -183,7 +223,7 @@ function CustomCards({ settings, isHost, tileCount, onChange, onOnlyCustom }: {
         <ul className="card-list">
           {settings.customCards.map((c, i) => (
             <li key={c.id}>
-              <span className={`deck-tag ${c.deck}`}>{c.deck === 'chance' ? 'Chance' : 'Trésor'}</span>
+              <span className={`deck-tag ${c.deck}`}>{deckNames[c.deck]}</span>
               <span className="grow">{c.text}</span>
               <span className="muted small">{describeEffect(c.effect)}</span>
               {isHost && <button className="btn small ghost" onClick={() => onChange(settings.customCards.filter((_, k) => k !== i))}>✕</button>}
@@ -195,8 +235,8 @@ function CustomCards({ settings, isHost, tileCount, onChange, onOnlyCustom }: {
         <div className="card-editor">
           <div className="row">
             <select value={deck} onChange={(e) => setDeck(e.target.value as DeckId)}>
-              <option value="chance">Chance</option>
-              <option value="chest">Trésor</option>
+              <option value="chance">{deckNames.chance}</option>
+              <option value="chest">{deckNames.chest}</option>
             </select>
             <input className="grow" value={text} maxLength={140} placeholder="Texte de la carte (ex : Votre voisin vous rembourse : recevez 30)"
               onChange={(e) => setText(e.target.value)} onKeyDown={(e) => e.key === 'Enter' && add()} />

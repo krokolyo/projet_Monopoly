@@ -5,9 +5,10 @@ import { call, storage, type AckRes } from '../net';
 interface Props {
   onJoined: (res: AckRes) => boolean;
   notify: (t: string) => void;
+  onOpenEditor: () => void;
 }
 
-export default function Home({ onJoined, notify }: Props) {
+export default function Home({ onJoined, notify, onOpenEditor }: Props) {
   const [name, setName] = useState(storage.getName());
   const [code, setCode] = useState(() => new URL(window.location.href).searchParams.get('r') ?? '');
   const [rooms, setRooms] = useState<PublicRoomInfo[]>([]);
@@ -69,6 +70,8 @@ export default function Home({ onJoined, notify }: Props) {
               onKeyDown={(e) => e.key === 'Enter' && join(code)} />
             <button className="btn" disabled={busy || !code} onClick={() => join(code)}>Rejoindre</button>
           </div>
+          <div className="divider">ou</div>
+          <button className="btn big" onClick={onOpenEditor}>🛠️ Créer mon propre plateau</button>
         </section>
 
         <section className="card">

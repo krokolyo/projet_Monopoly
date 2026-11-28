@@ -3,7 +3,7 @@ import type { BuyableTile, GameSettings, GameState, MapDef, Tile } from './types
 export const PLAYER_COLORS = ['#e74c3c', '#3498db', '#2ecc71', '#f1c40f', '#9b59b6', '#e67e22', '#1abc9c', '#ff6b9d'];
 
 export const DEFAULT_SETTINGS: GameSettings = {
-  mapId: 'metropole',
+  mapId: 'europe',
   mode: 'classic',
   maxRounds: 30,
   maxPlayers: 6,
@@ -18,6 +18,8 @@ export const DEFAULT_SETTINGS: GameSettings = {
   isPublic: true,
   customCards: [],
   onlyCustomCards: false,
+  bankCorner: false,
+  customMap: null,
 };
 
 export const AUCTION_DURATION_MS = 8000;
@@ -90,14 +92,46 @@ export function netWorth(state: GameState, map: MapDef, playerId: string): numbe
   return total;
 }
 
-/** Position (ligne, colonne) 1-indexée d'une case sur la grille carrée du plateau. */
-export function tileGridPosition(index: number, total: number): { row: number; col: number; side: 0 | 1 | 2 | 3 } {
+export type BoardSide = 'top' | 'right' | 'bottom' | 'left';
+
+/**
+ * Position (ligne, colonne) 1-indexée d'une case sur la grille carrée du plateau.
+ * La case Départ (0) est en haut à gauche, le parcours tourne dans le sens horaire.
+ */
+export function tileGridPosition(index: number, total: number): { row: number; col: number; side: BoardSide } {
   const s = total / 4;
   const g = s + 1;
-  if (index <= s) return { row: g, col: g - index, side: 0 };
-  if (index <= 2 * s) return { row: g - (index - s), col: 1, side: 1 };
-  if (index <= 3 * s) return { row: 1, col: 1 + (index - 2 * s), side: 2 };
-  return { row: 1 + (index - 3 * s), col: g, side: 3 };
+  if (index < s) return { row: 1, col: 1 + index, side: 'top' };
+  if (index < 2 * s) return { row: 1 + (index - s), col: g, side: 'right' };
+  if (index < 3 * s) return { row: g, col: g - (index - 2 * s), side: 'bottom' };
+  return { row: g - (index - 3 * s), col: 1, side: 'left' };
+}
+
+/** Largeur relative des coins par rapport aux cases normales (doit correspondre au CSS du plateau). */
+export const CORNER_RATIO = 1.6;
+
+/** Centre d'une case en pourcentage du plateau (pour positionner les pions en surimpression). */
+export function tileCenter(index: number, total: number): { x: number; y: number } {
+  const g = total / 4 + 1;
+  const units = 2 * CORNER_RATIO + (g - 2);
+  const center = (c: number) => {
+    if (c === 1) return CORNER_RATIO / 2;
+    if (c === g) return units - CORNER_RATIO / 2;
+    return CORNER_RATIO + (c - 2) + 0.5;
+  };
+  const { row, col } = tileGridPosition(index, total);
+  return { x: (center(col) / units) * 100, y: (center(row) / units) * 100 };
+}
+
+/** Montant d'une case taxe pour un joueur ayant `money` en caisse. */
+export function taxAmount(t: Extract<Tile, { type: 'tax' }>, money: number): number {
+  if (t.percent && t.percent > 0) return Math.max(0, Math.round((Math.max(0, money) * t.percent) / 100));
+  return t.amount;
+}
+
+/** Index du coin Parc Gratuit / Banque. */
+export function bankIndex(map: MapDef): number {
+  return map.tiles.length / 2;
 }
 
 export function jailIndex(map: MapDef): number {

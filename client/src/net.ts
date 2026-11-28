@@ -1,4 +1,5 @@
 import { io } from 'socket.io-client';
+import type { MapDef } from '@monokgb/shared';
 
 export const socket = io({ autoConnect: true, transports: ['websocket', 'polling'] });
 
@@ -30,3 +31,38 @@ export const storage = {
   getName(): string { return localStorage.getItem(NAME_KEY) ?? ''; },
   setName(n: string) { localStorage.setItem(NAME_KEY, n); },
 };
+
+// ---------- Plateaux personnalisés (navigateur) ----------
+
+const MAPS_KEY = 'monokgb.maps';
+
+export const savedMaps = {
+  list(): MapDef[] {
+    try {
+      const raw = JSON.parse(localStorage.getItem(MAPS_KEY) ?? '[]');
+      return Array.isArray(raw) ? raw : [];
+    } catch { return []; }
+  },
+  /** Enregistre (ou remplace, à nom identique) un plateau. */
+  save(map: MapDef) {
+    const list = savedMaps.list().filter((m) => m.name !== map.name);
+    localStorage.setItem(MAPS_KEY, JSON.stringify([map, ...list].slice(0, 30)));
+  },
+  remove(name: string) {
+    localStorage.setItem(MAPS_KEY, JSON.stringify(savedMaps.list().filter((m) => m.name !== name)));
+  },
+};
+
+export function downloadJson(filename: string, data: unknown) {
+  const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+export function readJsonFile(file: File): Promise<unknown> {
+  return file.text().then((t) => JSON.parse(t));
+}

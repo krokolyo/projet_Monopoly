@@ -4,6 +4,7 @@ import { call, socket, storage, type AckRes } from './net';
 import Home from './components/Home';
 import Lobby from './components/Lobby';
 import GameView from './components/GameView';
+import MapEditor from './components/MapEditor';
 
 export interface Toast { id: number; text: string }
 
@@ -15,6 +16,7 @@ export default function App() {
   const [connected, setConnected] = useState(socket.connected);
   const [toasts, setToasts] = useState<Toast[]>([]);
   const [clockOffset, setClockOffset] = useState(0);
+  const [editor, setEditor] = useState(false);
 
   const notify = useCallback((text: string) => {
     const id = ++toastId;
@@ -72,7 +74,8 @@ export default function App() {
   return (
     <div className="app">
       {!connected && <div className="banner">Connexion au serveur…</div>}
-      {!inRoom && <Home onJoined={onJoined} notify={notify} />}
+      {!inRoom && editor && <MapEditor notify={notify} onClose={() => setEditor(false)} />}
+      {!inRoom && !editor && <Home onJoined={onJoined} notify={notify} onOpenEditor={() => setEditor(true)} />}
       {inRoom && !view.game && <Lobby view={view} me={me} onLeave={leave} notify={notify} />}
       {inRoom && view.game && <GameView view={view} me={me} onLeave={leave} notify={notify} clockOffset={clockOffset} />}
       <div className="toasts">

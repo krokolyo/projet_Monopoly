@@ -1,6 +1,6 @@
 import { randomBytes, randomUUID } from 'node:crypto';
 import {
-  CUSTOM_EFFECT_KINDS, DEFAULT_SETTINGS, MAPS, PLAYER_COLORS, buildEffect, getMap,
+  CUSTOM_EFFECT_KINDS, CUSTOM_MAP_ID, DEFAULT_SETTINGS, MAPS, PLAYER_COLORS, buildEffect, resolveMap, validateMap,
   type Card, type GameSettings, type LobbyPlayer, type PublicRoomInfo, type RoomView,
 } from '@monokgb/shared';
 import { Game } from './game';
@@ -53,16 +53,21 @@ export class Room {
       return Number.isFinite(n) ? Math.min(max, Math.max(min, Math.round(n))) : def;
     };
     if (typeof patch.mapId === 'string' && MAPS[patch.mapId]) s.mapId = patch.mapId;
+    if (patch.customMap) {
+      const { map } = validateMap(patch.customMap);
+      if (map) { s.customMap = map; s.mapId = CUSTOM_MAP_ID; }
+    }
+    if (patch.mapId === CUSTOM_MAP_ID && s.customMap) s.mapId = CUSTOM_MAP_ID;
     if (patch.mode === 'classic' || patch.mode === 'rounds') s.mode = patch.mode;
     if (patch.maxRounds !== undefined) s.maxRounds = num(patch.maxRounds, 5, 200, s.maxRounds);
     if (patch.maxPlayers !== undefined) s.maxPlayers = num(patch.maxPlayers, Math.max(2, this.members.length), 8, s.maxPlayers);
     if (patch.startingCash !== undefined) s.startingCash = num(patch.startingCash, 100, 100000, s.startingCash);
     if (patch.goSalary !== undefined) s.goSalary = num(patch.goSalary, 0, 10000, s.goSalary);
     if (patch.jailFine !== undefined) s.jailFine = num(patch.jailFine, 0, 10000, s.jailFine);
-    for (const k of ['doubleRentOnSet', 'jackpot', 'auctions', 'noRentInJail', 'evenBuild', 'isPublic', 'onlyCustomCards'] as const) {
+    for (const k of ['doubleRentOnSet', 'jackpot', 'auctions', 'noRentInJail', 'evenBuild', 'isPublic', 'onlyCustomCards', 'bankCorner'] as const) {
       if (typeof patch[k] === 'boolean') s[k] = patch[k] as boolean;
     }
-    if (Array.isArray(patch.customCards)) s.customCards = sanitizeCards(patch.customCards, getMap(s.mapId).tiles.length);
+    if (Array.isArray(patch.customCards)) s.customCards = sanitizeCards(patch.customCards, resolveMap(s).tiles.length);
     this.settings = s;
   }
 
@@ -92,7 +97,7 @@ export class Room {
       hostName: this.members.find((m) => m.id === this.hostId)?.name ?? '?',
       players: this.members.length,
       maxPlayers: this.settings.maxPlayers,
-      mapName: getMap(this.settings.mapId).name,
+      mapName: resolveMap(this.settings).name,
       started: !!this.game,
     };
   }

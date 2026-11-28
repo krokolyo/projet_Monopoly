@@ -1,7 +1,7 @@
 import {
-  AUCTION_BID_EXTENSION_MS, AUCTION_DURATION_MS, DEFAULT_CARDS,
-  computeRent, getMap, groupTiles, isBuyable, jailIndex, mortgageValue, netWorth, ownsFullGroup, unmortgageCost,
-  type Card, type DeckId, type GameAction, type GameSettings, type GameState, type LobbyPlayer, type MapDef, type PlayerState,
+  AUCTION_BID_EXTENSION_MS, AUCTION_DURATION_MS, BANK_CARDS, DEFAULT_CARDS, bankIndex, taxAmount,
+  computeRent, groupTiles, resolveMap, isBuyable, jailIndex, mortgageValue, netWorth, ownsFullGroup, unmortgageCost,
+  type Card, type DeckId, type GameAction, type GameFx, type GameSettings, type GameState, type LobbyPlayer, type MapDef, type PlayerState, type Trade,
 } from '@monokgb/shared';
 
 export class GameError extends Error {}
@@ -30,13 +30,13 @@ export class Game {
   private auctionId = 0;
 
   constructor(players: LobbyPlayer[], settings: GameSettings, private rng: () => number = Math.random, private now: () => number = Date.now) {
-    this.map = getMap(settings.mapId);
+    this.map = resolveMap(settings);
     const order = shuffle(players, rng);
     const properties: GameState['properties'] = {};
     this.map.tiles.forEach((t, i) => { if (isBuyable(t)) properties[i] = { owner: null, houses: 0, mortgaged: false }; });
 
     const base = settings.onlyCustomCards && settings.customCards.length > 0 ? [] : DEFAULT_CARDS;
-    const all = [...base, ...settings.customCards];
+    const all = [...base, ...(settings.bankCorner ? BANK_CARDS : []), ...settings.customCards];
     this.decks = {
       chance: shuffle(all.filter((c) => c.deck === 'chance'), rng),
       chest: shuffle(all.filter((c) => c.deck === 'chest'), rng),
@@ -47,7 +47,8 @@ export class Game {
       settings,
       players: order.map<PlayerState>((p) => ({
         id: p.id, name: p.name, color: p.color, money: settings.startingCash, position: 0,
-        inJail: false, jailTurns: 0, jailFreeCards: 0, bankrupt: false, connected: p.connected, debtTo: null,
+        inJail: false, jailTurns: 0, jailFreeCards: 0, inBank: false, bankTurns: 0, pardonCards: 0,
+        bankrupt: false, connected: p.connected, debtTo: null,
       })),
       properties,
       turn: 0,
@@ -60,6 +61,7 @@ export class Game {
       trades: [],
       log: [],
       jackpot: 0,
+      bankPot: 0,
       round: 1,
       winner: null,
       lastCard: null,
@@ -77,8 +79,8 @@ export class Game {
     return this.state.players.find((p) => p.id === id) ?? fail('Joueur inconnu');
   }
 
-  private log(text: string, playerId?: string) {
-    this.state.log.push({ id: ++this.logId, text, playerId });
+  private log(text: string, playerId?: string, fx?: GameFx) {
+    this.state.log.push({ id: ++this.logId, text, playerId, ...(fx ? { fx } : {}) });
     if (this.state.log.length > 200) this.state.log.splice(0, this.state.log.length - 200);
   }
 
@@ -129,13 +131,19 @@ export class Game {
         if (me.money < this.state.settings.jailFine) fail('Pas assez d\'argent');
         this.pay(me, null, this.state.settings.jailFine, true);
         me.inJail = false; me.jailTurns = 0;
-        this.log(`${me.name} paie ${this.state.settings.jailFine} et sort de prison.`, me.id);
+        this.log(`${me.name} paie ${this.state.settings.jailFine} et sort de prison.`, me.id, { kind: 'jailOut' });
         return;
       case 'useJailCard':
         requireTurn();
         if (!me.inJail || this.state.phase !== 'roll' || me.jailFreeCards <= 0) fail('Impossible maintenant');
         me.jailFreeCards--; me.inJail = false; me.jailTurns = 0;
-        this.log(`${me.name} utilise une carte « Sortie de prison ».`, me.id);
+        this.log(`${me.name} utilise une carte « Sortie de prison ».`, me.id, { kind: 'jailOut' });
+        return;
+      case 'usePardon':
+        requireTurn();
+        if (!me.inBank || this.state.phase !== 'roll' || me.pardonCards <= 0) fail('Impossible maintenant');
+        me.pardonCards--; me.inBank = false; me.bankTurns = 0;
+        this.log(`${me.name} utilise une carte Pardon et quitte la Banque.`, me.id, { kind: 'bankOut' });
         return;
       case 'proposeTrade':
         return this.proposeTrade(me, action);
@@ -164,12 +172,12 @@ export class Game {
     const double = d1 === d2;
     this.state.dice = [d1, d2];
     this.state.lastCard = null;
-    this.log(`${p.name} lance ${d1} + ${d2}${double ? ' (double !)' : ''}.`, p.id);
+    this.log(`${p.name} lance ${d1} + ${d2}${double ? ' (double !)' : ''}.`, p.id, { kind: 'dice', dice: [d1, d2], double });
 
     if (p.inJail) {
       if (double) {
         p.inJail = false; p.jailTurns = 0;
-        this.log(`${p.name} sort de prison grâce au double.`, p.id);
+        this.log(`${p.name} sort de prison grâce au double.`, p.id, { kind: 'jailOut' });
         this.state.rolledDouble = false; // pas de relance après une sortie de prison
         this.moveBy(p, d1 + d2);
       } else {
@@ -177,7 +185,7 @@ export class Game {
         if (p.jailTurns >= 3) {
           this.pay(p, null, this.state.settings.jailFine, true);
           p.inJail = false; p.jailTurns = 0;
-          this.log(`${p.name} paie ${this.state.settings.jailFine} après 3 tours et sort de prison.`, p.id);
+          this.log(`${p.name} paie ${this.state.settings.jailFine} après 3 tours et sort de prison.`, p.id, { kind: 'jailOut' });
           this.state.rolledDouble = false;
           this.moveBy(p, d1 + d2);
         } else {
@@ -188,10 +196,23 @@ export class Game {
       return;
     }
 
+    if (p.inBank) {
+      this.state.rolledDouble = false; // pas de relance en sortant de la Banque
+      if (double || p.bankTurns + 1 >= 3) {
+        p.inBank = false; p.bankTurns = 0;
+        this.log(double ? `${p.name} fait un double et quitte la Banque.` : `${p.name} quitte la Banque après 3 tours.`, p.id, { kind: 'bankOut' });
+        this.moveBy(p, d1 + d2);
+      } else {
+        p.bankTurns++;
+        this.state.phase = 'end';
+      }
+      return;
+    }
+
     if (double) {
       this.state.doublesCount++;
       if (this.state.doublesCount >= 3) {
-        this.log(`${p.name} fait trois doubles d'affilée : direction la prison !`, p.id);
+        this.log(`${p.name} fait trois doubles d'affilée : direction la prison !`, p.id, { kind: 'jail' });
         this.sendToJail(p);
         return;
       }
@@ -203,25 +224,36 @@ export class Game {
   private moveBy(p: PlayerState, steps: number) {
     const n = this.map.tiles.length;
     const target = ((p.position + steps) % n + n) % n;
+    this.logMove(p, target, steps);
     if (steps > 0 && target < p.position) this.passGo(p);
     p.position = target;
     this.land(p);
   }
 
   private moveTo(p: PlayerState, target: number, collectGo = true) {
+    const n = this.map.tiles.length;
+    this.logMove(p, target, ((target - p.position) % n + n) % n);
     if (collectGo && target < p.position) this.passGo(p);
     else if (collectGo && target === 0 && p.position !== 0) this.passGo(p);
     p.position = target;
     this.land(p);
   }
 
+  /** Effet de déplacement (non affiché dans le journal). */
+  private logMove(p: PlayerState, to: number, steps: number) {
+    this.state.log.push({ id: ++this.logId, text: '', playerId: p.id, fx: { kind: 'move', from: p.position, to, steps } });
+  }
+
   private passGo(p: PlayerState) {
     p.money += this.state.settings.goSalary;
-    this.log(`${p.name} passe par la case Départ et reçoit ${this.state.settings.goSalary}.`, p.id);
+    const name = this.map.tiles[0].name;
+    this.log(`${p.name} passe par la case ${name} et reçoit ${this.state.settings.goSalary}.`, p.id, { kind: 'go', amount: this.state.settings.goSalary });
   }
 
   private sendToJail(p: PlayerState) {
-    p.position = jailIndex(this.map);
+    const j = jailIndex(this.map);
+    if (p.position !== j) this.logMove(p, j, 0);
+    p.position = j;
     p.inJail = true;
     p.jailTurns = 0;
     this.state.rolledDouble = false;
@@ -250,29 +282,42 @@ export class Game {
             this.log(`${tile.name} est hypothéquée : pas de loyer.`);
           } else if (this.state.settings.noRentInJail && owner.inJail) {
             this.log(`${owner.name} est en prison : pas de loyer.`);
+          } else if (this.state.settings.bankCorner && owner.inBank) {
+            // Propriétaire bloqué à la Banque : le loyer alimente la cagnotte de la Banque
+            const sum = this.state.dice ? this.state.dice[0] + this.state.dice[1] : 7;
+            const rent = computeRent(this.state, this.map, i, sum);
+            this.pay(p, null, rent);
+            this.state.bankPot += rent;
+            this.log(`${owner.name} est bloqué à la Banque : les ${rent} de loyer de ${p.name} vont dans la cagnotte (${this.state.bankPot}).`, p.id, { kind: 'bankRent', tile: i, amount: rent });
           } else {
             const sum = this.state.dice ? this.state.dice[0] + this.state.dice[1] : 7;
             const rent = computeRent(this.state, this.map, i, sum);
             this.pay(p, owner, rent);
-            this.log(`${p.name} paie ${rent} de loyer à ${owner.name} (${tile.name}).`, p.id);
+            this.log(`${p.name} paie ${rent} de loyer à ${owner.name} (${tile.name}).`, p.id, { kind: 'rent', tile: i, amount: rent, to: owner.id });
           }
         }
         break;
       }
-      case 'tax':
-        this.pay(p, null, tile.amount, true);
-        this.log(`${p.name} paie ${tile.amount} (${tile.name}).`, p.id);
+      case 'tax': {
+        const amount = taxAmount(tile, p.money);
+        this.pay(p, null, amount, true);
+        this.log(`${p.name} paie ${amount}${tile.percent ? ` (${tile.percent} % de son solde)` : ''} — ${tile.name}.`, p.id, { kind: 'tax', amount });
         break;
+      }
       case 'chance': case 'chest':
         this.drawCard(p, tile.type);
         return; // drawCard gère la suite
       case 'gotojail':
-        this.log(`${p.name} va en prison !`, p.id);
+        this.log(`${p.name} va en prison !`, p.id, { kind: 'jail' });
         this.sendToJail(p);
         return;
       case 'parking':
+        if (this.state.settings.bankCorner && i === bankIndex(this.map)) {
+          this.enterBank(p);
+          return;
+        }
         if (this.state.settings.jackpot && this.state.jackpot > 0) {
-          this.log(`${p.name} remporte la cagnotte de ${this.state.jackpot} !`, p.id);
+          this.log(`${p.name} remporte la cagnotte de ${this.state.jackpot} !`, p.id, { kind: 'jackpot', amount: this.state.jackpot });
           p.money += this.state.jackpot;
           this.state.jackpot = 0;
         }
@@ -283,13 +328,27 @@ export class Game {
     this.afterLanding();
   }
 
+  /** Arrivée sur le coin Banque : encaisse la cagnotte, puis reste bloqué (comme en prison). */
+  private enterBank(p: PlayerState) {
+    const pot = this.state.bankPot;
+    if (pot > 0) { p.money += pot; this.state.bankPot = 0; }
+    p.inBank = true;
+    p.bankTurns = 0;
+    this.state.rolledDouble = false;
+    this.state.doublesCount = 0;
+    this.log(pot > 0
+      ? `${p.name} entre à la Banque, encaisse la cagnotte de ${pot} et y reste bloqué.`
+      : `${p.name} entre à la Banque (cagnotte vide) et y reste bloqué.`, p.id, { kind: 'bank', amount: pot });
+    if (this.current.id === p.id) this.state.phase = 'end';
+  }
+
   private drawCard(p: PlayerState, deck: DeckId) {
     const cards = this.decks[deck];
     if (cards.length === 0) { this.afterLanding(); return; }
     const card = cards.shift()!;
-    if (card.effect.kind !== 'jailFree') cards.push(card); // la carte prison est gardée par le joueur
+    if (card.effect.kind !== 'jailFree' && card.effect.kind !== 'pardon') cards.push(card); // cartes conservées par le joueur
     this.state.lastCard = { deck, text: card.text, playerId: p.id };
-    this.log(`${p.name} pioche : « ${card.text} »`, p.id);
+    this.log(`${p.name} pioche : « ${card.text} »`, p.id, { kind: 'card', deck, text: card.text });
     const e = card.effect;
     const others = this.alive().filter((x) => x.id !== p.id);
     switch (e.kind) {
@@ -309,10 +368,14 @@ export class Game {
         break;
       }
       case 'jail':
+        this.log(`${p.name} va en prison !`, p.id, { kind: 'jail' });
         this.sendToJail(p);
         return;
       case 'jailFree':
         p.jailFreeCards++;
+        break;
+      case 'pardon':
+        p.pardonCards++;
         break;
       case 'payEach':
         for (const o of others) this.pay(p, o, e.amount);
@@ -339,7 +402,11 @@ export class Game {
     if (amount <= 0) return;
     from.money -= amount;
     if (to) to.money += amount;
-    else if (toJackpot && this.state.settings.jackpot) this.state.jackpot += amount;
+    else if (toJackpot && this.state.settings.jackpot) {
+      // Avec le coin Banque, il n'y a plus de Parc Gratuit : les taxes alimentent la cagnotte de la Banque
+      if (this.state.settings.bankCorner) this.state.bankPot += amount;
+      else this.state.jackpot += amount;
+    }
     if (from.money < 0) {
       from.debtTo = to ? to.id : null;
       this.log(`${from.name} est à découvert (${from.money}) : vendez, hypothéquez ou déclarez faillite.`, from.id);
@@ -358,7 +425,7 @@ export class Game {
     p.money -= t.price;
     this.state.properties[i].owner = p.id;
     this.state.pendingBuy = null;
-    this.log(`${p.name} achète ${t.name} pour ${t.price}.`, p.id);
+    this.log(`${p.name} achète ${t.name} pour ${t.price}.`, p.id, { kind: 'buy', tile: i, amount: t.price });
     this.afterLanding();
   }
 
@@ -368,7 +435,7 @@ export class Game {
     if (this.state.settings.auctions && this.alive().length > 1) {
       this.state.auction = { id: ++this.auctionId, tile: i, highestBid: 0, highestBidder: null, endsAt: this.now() + AUCTION_DURATION_MS };
       this.state.phase = 'auction';
-      this.log(`${this.map.tiles[i].name} est mis aux enchères !`);
+      this.log(`${this.map.tiles[i].name} est mis aux enchères !`, undefined, { kind: 'auction', tile: i });
     } else {
       this.afterLanding();
     }
@@ -396,7 +463,7 @@ export class Game {
       if (!w.bankrupt && w.money >= a.highestBid) {
         w.money -= a.highestBid;
         this.state.properties[a.tile].owner = w.id;
-        this.log(`${w.name} remporte ${tile.name} pour ${a.highestBid}.`, w.id);
+        this.log(`${w.name} remporte ${tile.name} pour ${a.highestBid}.`, w.id, { kind: 'buy', tile: a.tile, amount: a.highestBid });
       }
     } else {
       this.log(`Personne n'a enchéri sur ${tile.name}.`);
@@ -433,7 +500,7 @@ export class Game {
     if (p.money < t.houseCost) fail('Pas assez d\'argent');
     p.money -= t.houseCost;
     prop.houses++;
-    this.log(`${p.name} construit ${prop.houses === 5 ? 'un hôtel' : 'une maison'} sur ${t.name}.`, p.id);
+    this.log(`${p.name} construit ${prop.houses === 5 ? 'un hôtel' : 'une maison'} sur ${t.name}.`, p.id, { kind: 'build', tile: i, houses: prop.houses });
   }
 
   private sell(p: PlayerState, i: number) {
@@ -447,7 +514,7 @@ export class Game {
     prop.houses--;
     const refund = Math.floor(t.houseCost / 2);
     p.money += refund;
-    this.log(`${p.name} vend un bâtiment sur ${t.name} (+${refund}).`, p.id);
+    this.log(`${p.name} vend un bâtiment sur ${t.name} (+${refund}).`, p.id, { kind: 'sell', tile: i });
     this.checkDebtCleared(p);
   }
 
@@ -460,7 +527,7 @@ export class Game {
     prop.mortgaged = true;
     const v = mortgageValue(tile);
     p.money += v;
-    this.log(`${p.name} hypothèque ${tile.name} (+${v}).`, p.id);
+    this.log(`${p.name} hypothèque ${tile.name} (+${v}).`, p.id, { kind: 'mortgage', tile: i, on: true });
     this.checkDebtCleared(p);
   }
 
@@ -471,7 +538,7 @@ export class Game {
     if (p.money < cost) fail('Pas assez d\'argent');
     p.money -= cost;
     prop.mortgaged = false;
-    this.log(`${p.name} lève l'hypothèque de ${tile.name} (-${cost}).`, p.id);
+    this.log(`${p.name} lève l'hypothèque de ${tile.name} (-${cost}).`, p.id, { kind: 'mortgage', tile: i, on: false });
   }
 
   private checkDebtCleared(p: PlayerState) {
@@ -482,6 +549,7 @@ export class Game {
 
   private validateTradeSide(p: PlayerState, money: number, tiles: number[]) {
     if (!Number.isInteger(money) || money < 0) fail('Montant invalide');
+    if (!Array.isArray(tiles) || tiles.some((i) => !Number.isInteger(i))) fail('Propriétés invalides');
     if (money > Math.max(0, p.money)) fail(`${p.name} n'a pas assez d'argent`);
     for (const i of tiles) {
       const prop = this.state.properties[i];
@@ -501,9 +569,22 @@ export class Game {
     if (!offerTiles.length && !requestTiles.length && !a.offerMoney && !a.requestMoney) fail('Échange vide');
     this.validateTradeSide(me, a.offerMoney, offerTiles);
     this.validateTradeSide(other, a.requestMoney, requestTiles);
-    if (this.state.trades.filter((t) => t.from === me.id).length >= 3) fail('Trop d\'échanges en attente');
+
+    // Modification de sa propre proposition, ou contre-proposition à une offre reçue
+    let replaced: Trade | undefined;
+    if (a.replaces !== undefined) {
+      replaced = this.state.trades.find((t) => t.id === a.replaces) ?? fail('Échange introuvable (déjà accepté ou annulé ?)');
+      const edit = replaced.from === me.id && replaced.to === other.id;
+      const counter = replaced.to === me.id && replaced.from === other.id;
+      if (!edit && !counter) fail('Vous ne pouvez pas modifier cet échange');
+    }
+    const pending = this.state.trades.filter((t) => t.from === me.id && t.id !== replaced?.id).length;
+    if (pending >= 3) fail('Trop d\'échanges en attente');
+    if (replaced) this.state.trades = this.state.trades.filter((t) => t.id !== replaced!.id);
     this.state.trades.push({ id: ++this.tradeId, from: me.id, to: other.id, offerMoney: a.offerMoney, offerTiles, requestMoney: a.requestMoney, requestTiles });
-    this.log(`${me.name} propose un échange à ${other.name}.`, me.id);
+    if (!replaced) this.log(`${me.name} propose un échange à ${other.name}.`, me.id);
+    else if (replaced.from === me.id) this.log(`${me.name} modifie sa proposition d'échange à ${other.name}.`, me.id);
+    else this.log(`${me.name} fait une contre-proposition à ${other.name}.`, me.id);
   }
 
   private acceptTrade(me: PlayerState, id: number) {
@@ -520,7 +601,7 @@ export class Game {
     // invalide les autres échanges qui portaient sur ces cases
     const moved = new Set([...t.offerTiles, ...t.requestTiles]);
     this.state.trades = this.state.trades.filter((x) => ![...x.offerTiles, ...x.requestTiles].some((i) => moved.has(i)));
-    this.log(`${me.name} accepte l'échange de ${from.name}.`, me.id);
+    this.log(`${me.name} accepte l'échange de ${from.name}.`, me.id, { kind: 'trade' });
     this.checkDebtCleared(me);
     this.checkDebtCleared(from);
   }
@@ -529,7 +610,7 @@ export class Game {
 
   private declareBankruptcy(p: PlayerState) {
     const creditor = p.debtTo ? this.state.players.find((x) => x.id === p.debtTo && !x.bankrupt) ?? null : null;
-    this.log(`${p.name} fait faillite${creditor ? ` au profit de ${creditor.name}` : ''}.`, p.id);
+    this.log(`${p.name} fait faillite${creditor ? ` au profit de ${creditor.name}` : ''}.`, p.id, { kind: 'bankrupt' });
     for (const [k, prop] of Object.entries(this.state.properties)) {
       if (prop.owner !== p.id) continue;
       const i = Number(k);
@@ -546,11 +627,13 @@ export class Game {
       }
     }
     if (creditor && p.money > 0) creditor.money += p.money;
-    if (creditor) creditor.jailFreeCards += p.jailFreeCards;
+    if (creditor) { creditor.jailFreeCards += p.jailFreeCards; creditor.pardonCards += p.pardonCards; }
     p.money = 0;
     p.jailFreeCards = 0;
+    p.pardonCards = 0;
     p.bankrupt = true;
     p.inJail = false;
+    p.inBank = false;
     p.debtTo = null;
     this.state.trades = this.state.trades.filter((t) => t.from !== p.id && t.to !== p.id);
     if (this.state.auction?.highestBidder === p.id) {
@@ -589,7 +672,7 @@ export class Game {
     this.state.auction = null;
     this.state.pendingBuy = null;
     const w = winnerId ? this.player(winnerId) : null;
-    this.log(w ? `🏆 ${w.name} remporte la partie !` : 'Partie terminée.');
+    this.log(w ? `🏆 ${w.name} remporte la partie !` : 'Partie terminée.', w?.id, { kind: 'win' });
   }
 
   private nextTurn() {

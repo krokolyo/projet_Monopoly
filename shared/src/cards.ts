@@ -30,6 +30,12 @@ export const DEFAULT_CARDS: Card[] = [
   c('chest', 12, 'Vide-grenier réussi : recevez 50.', { kind: 'money', amount: 50 }),
 ];
 
+/** Cartes ajoutées aux paquets quand la règle du coin Banque est active. */
+export const BANK_CARDS: Card[] = [
+  c('chance', 13, 'Pardon bancaire : vous pouvez quitter la Banque. Gardez cette carte.', { kind: 'pardon' }),
+  c('chest', 13, 'Votre banquier vous gracie : sortie de la Banque. Gardez cette carte.', { kind: 'pardon' }),
+];
+
 /** Effets proposés dans l'éditeur de cartes personnalisées. */
 export const CUSTOM_EFFECT_KINDS: { kind: CardEffect['kind']; label: string; needsAmount: boolean }[] = [
   { kind: 'money', label: 'Gagner / payer de l\'argent', needsAmount: true },
@@ -39,6 +45,7 @@ export const CUSTOM_EFFECT_KINDS: { kind: CardEffect['kind']; label: string; nee
   { kind: 'payEach', label: 'Payer chaque joueur', needsAmount: true },
   { kind: 'jail', label: 'Aller en prison', needsAmount: false },
   { kind: 'jailFree', label: 'Carte sortie de prison', needsAmount: false },
+  { kind: 'pardon', label: 'Carte Pardon (sortie de la Banque)', needsAmount: false },
   { kind: 'nearest', label: 'Aller à la gare la plus proche', needsAmount: false },
 ];
 
@@ -51,6 +58,7 @@ export function buildEffect(kind: CardEffect['kind'], amount: number): CardEffec
     case 'payEach': return { kind, amount: Math.abs(amount) };
     case 'jail': return { kind };
     case 'jailFree': return { kind };
+    case 'pardon': return { kind };
     case 'nearest': return { kind, tileType: 'station' };
     case 'repairs': return { kind, perHouse: Math.abs(amount), perHotel: Math.abs(amount) * 4 };
   }
